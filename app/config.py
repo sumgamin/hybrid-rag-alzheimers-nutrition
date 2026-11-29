@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     supabase_service_key: str = Field(..., alias="SUPABASE_SERVICE_KEY")
 
     # --- Models ----------------------------------------------------------
-    llm_model: str = Field("gpt-5-nano", alias="LLM_MODEL")
+    llm_model: str = Field("gpt-6-luna", alias="LLM_MODEL")
     embed_model: str = Field("text-embedding-3-small", alias="EMBED_MODEL")
     # text-embedding-3-small returns 1536 dims by default and can return
     # shorter vectors (phase 2: dimensionality reduction).
