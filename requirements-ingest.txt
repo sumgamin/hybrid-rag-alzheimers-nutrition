@@ -1,0 +1,8 @@
+# Packages needed to run `python -m ingest` (on your computer, not in the API image)
+pydantic-settings>=2.4
+requests>=2.32
+tiktoken>=0.8
+langchain-text-splitters>=0.3
+langchain-openai>=0.3
+supabase>=2.15
+pytest>=8.0

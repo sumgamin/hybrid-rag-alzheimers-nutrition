@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic JATS sample in PubMed Central's format (not a real paper). -->
+<pmc-articleset>
+  <article xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:mml="http://www.w3.org/1998/Math/MathML" article-type="research-article">
+    <front>
+      <journal-meta>
+        <journal-title-group><journal-title>Journal of Example Nutrition</journal-title></journal-title-group>
+      </journal-meta>
+      <article-meta>
+        <article-id pub-id-type="pmid">99999999</article-id>
+        <article-id pub-id-type="pmc">1111111</article-id>
+        <article-id pub-id-type="doi">10.0000/example.2023.001</article-id>
+        <title-group><article-title>Mediterranean diet and <italic>cognitive</italic> decline: a cohort study</article-title></title-group>
+        <pub-date pub-type="epub"><day>04</day><month>05</month><year>2023</year></pub-date>
+        <abstract>
+          <sec><title>Background</title><p>Diet may influence dementia risk.</p></sec>
+          <sec><title>Results</title><p>Adherence was linked to slower decline.</p></sec>
+        </abstract>
+        <abstract abstract-type="graphical"><p>Graphical abstract text that should be ignored.</p></abstract>
+      </article-meta>
+    </front>
+    <body>
+      <sec>
+        <title>Introduction</title>
+        <p>Alzheimer's disease is the most common cause of dementia <xref ref-type="bibr" rid="b1">[1]</xref>. Nutrition is a modifiable risk factor.</p>
+      </sec>
+      <sec>
+        <title>Materials and methods</title>
+        <sec>
+          <title>Participants</title>
+          <p>We enrolled 1,204 adults aged 65 and older.</p>
+          <table-wrap id="t1"><caption><p>TABLE CAPTION SHOULD BE SKIPPED</p></caption><table><tr><td>CELL SHOULD BE SKIPPED</td></tr></table></table-wrap>
+        </sec>
+        <sec>
+          <title>Statistical analysis</title>
+          <p>Cox models estimated hazard ratios <disp-formula><mml:math><mml:mi>FORMULA</mml:mi></mml:math></disp-formula> adjusted for age.</p>
+        </sec>
+      </sec>
+      <sec>
+        <title>Results</title>
+        <p>Higher adherence was associated with a lower hazard of incident dementia.</p>
+        <fig id="f1"><caption><p>FIGURE CAPTION SHOULD BE SKIPPED</p></caption></fig>
+      </sec>
+      <sec>
+        <title>Discussion</title>
+        <p>Our findings support dietary interventions.</p>
+      </sec>
+      <sec>
+        <title>Funding</title>
+        <p>FUNDING TEXT SHOULD BE SKIPPED</p>
+      </sec>
+    </body>
+    <back>
+      <ref-list><ref id="b1"><mixed-citation>REFERENCE SHOULD BE SKIPPED</mixed-citation></ref></ref-list>
+    </back>
+  </article>
+  <article article-type="research-article">
+    <front>
+      <article-meta>
+        <article-id pub-id-type="pmc">PMC2222222</article-id>
+        <title-group><article-title>Abstract-only record</article-title></title-group>
+        <abstract><p>Only an abstract, no full text.</p></abstract>
+      </article-meta>
+    </front>
+  </article>
+</pmc-articleset>

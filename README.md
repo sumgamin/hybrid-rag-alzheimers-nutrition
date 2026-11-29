@@ -42,23 +42,51 @@ flowchart LR
 ## Project structure
 
 ```
-app/            # FastAPI app + retrieval pipeline
-  config.py     # all settings, read from .env
-ingest/         # download, chunk, embed and store papers (planned)
-sql/            # Supabase setup scripts
-tests/          # unit tests with fake models (planned)
+app/              # FastAPI app + retrieval pipeline
+  config.py       # all settings, read from .env
+ingest/           # PMC papers -> chunks -> embeddings -> Supabase
+  pmc.py          # NCBI E-utilities search + full-text download
+  jats.py         # parse PMC XML into clean sections (drops tables, refs, funding...)
+  chunking.py     # 400-token chunks within sections, shared chunk IDs
+  store.py        # OpenAI embeddings + Supabase upserts
+sql/              # Supabase setup scripts
+tests/            # unit tests (no API keys needed)
 ```
 
 ## Setup
 
+Requires **Python 3.10+**.
+
 1. **Supabase:** create a free project, then run [`sql/001_setup_1536.sql`](sql/001_setup_1536.sql) in the SQL Editor.
 2. **Environment:** copy `.env.example` to `.env` and fill in your OpenAI key, Supabase URL and secret key, and contact email for NCBI.
-3. **Ingest papers** *(planned)*
-4. **Run the API** *(planned)*
+3. **Install and test:**
+   ```bash
+   python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+   pip install -r requirements-ingest.txt
+   pytest
+   ```
+4. **Ingest papers** (each step is safe to re-run):
+   ```bash
+   python -m ingest download   # ~100 open-access PMC papers -> data/
+   python -m ingest chunk      # 400-token chunks -> data/chunks.jsonl
+   python -m ingest upload     # chunk text -> Supabase `chunks`
+   python -m ingest embed      # vectors -> Supabase `chunk_embeddings_1536`
+   ```
+   Or run everything with `python -m ingest all`.
+5. **Run the API** *(planned)*
+
+### Ingestion details
+
+- **Search:** papers whose title/abstract mention Alzheimer's or dementia and diet, nutrition or nutrients, open access, published 2018 or later. Records without full text are skipped.
+- **Cleaning:** tables, figures, formulas, references and non-scientific sections (funding, conflicts of interest, author contributions…) are removed; sub-section headings are kept.
+- **Chunking:** each section is split on its own (paragraphs → sentences → words) into ≤400-token chunks with 60 tokens of overlap, counted with `tiktoken`. Chunk IDs look like `PMC1234567::c12` and are shared by vector search and BM25.
+- **Embeddings:** each chunk is embedded with a short header (paper title + section) for context; BM25 and the LLM use the plain text.
+- Downloaded papers stay in `data/` (git-ignored) and are not published in this repo.
 
 ## Roadmap
 
 - [x] Supabase schema (text and embeddings stored separately)
-- [ ] Phase 1: PMC ingestion → hybrid retrieval → FastAPI → Docker
+- [x] PMC ingestion: download → clean sections → chunk → embed → Supabase
+- [ ] Phase 1: hybrid retrieval → FastAPI → Docker
 - [ ] Deploy to AWS
 - [ ] Phase 2: embedding dimensionality reduction (1536 → 512 / 256), with an evaluation of retrieval quality vs. storage and latency
