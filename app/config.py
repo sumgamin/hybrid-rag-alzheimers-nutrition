@@ -1,0 +1,71 @@
+"""All settings in one place, read from environment variables / a .env file.
+
+Change behaviour (models, chunk size, embedding size, retrieval depth) by
+editing .env -- no code changes needed.
+"""
+from functools import lru_cache
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # --- Required secrets / connections ----------------------------------
+    openai_api_key: str = Field(..., alias="OPENAI_API_KEY")
+    supabase_url: str = Field(..., alias="SUPABASE_URL")
+    supabase_service_key: str = Field(..., alias="SUPABASE_SERVICE_KEY")
+
+    # --- Models ----------------------------------------------------------
+    llm_model: str = Field("gpt-5-nano", alias="LLM_MODEL")
+    embed_model: str = Field("text-embedding-3-small", alias="EMBED_MODEL")
+    # text-embedding-3-small returns 1536 dims by default and can return
+    # shorter vectors (phase 2: dimensionality reduction).
+    embed_dim: int = Field(1536, alias="EMBED_DIM", ge=64, le=1536)
+
+    # --- Paper selection (PubMed Central open access) --------------------
+    ncbi_email: str = Field("", alias="NCBI_EMAIL")
+    ncbi_api_key: str = Field("", alias="NCBI_API_KEY")
+    pmc_query: str = Field(
+        "(alzheimer*[tiab] OR dementia[tiab]) AND "
+        "(diet*[tiab] OR nutrition*[tiab] OR nutrient*[tiab]) AND "
+        "open access[filter]",
+        alias="PMC_QUERY",
+    )
+    max_papers: int = Field(100, alias="MAX_PAPERS", ge=1)
+    min_year: int = Field(2018, alias="MIN_YEAR")
+
+    # --- Chunking (tokens counted with tiktoken) -------------------------
+    chunk_tokens: int = Field(400, alias="CHUNK_TOKENS", ge=50)
+    chunk_overlap: int = Field(60, alias="CHUNK_OVERLAP", ge=0)
+
+    # --- Retrieval ------------------------------------------------------
+    num_subqueries: int = Field(4, alias="NUM_SUBQUERIES", ge=1)
+    dense_k: int = Field(5, alias="DENSE_K", ge=1)
+    bm25_k: int = Field(5, alias="BM25_K", ge=1)
+    per_query_top: int = Field(3, alias="PER_QUERY_TOP", ge=1)
+    final_top: int = Field(7, alias="FINAL_TOP", ge=1)
+    rrf_k: int = Field(60, alias="RRF_K", ge=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> "Settings":
+        if self.chunk_overlap >= self.chunk_tokens:
+            raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_TOKENS")
+        return self
+
+    # Names of the Supabase objects for the current embedding size, so
+    # switching EMBED_DIM switches tables/functions automatically.
+    @property
+    def embeddings_table(self) -> str:
+        return f"chunk_embeddings_{self.embed_dim}"
+
+    @property
+    def match_function(self) -> str:
+        return f"match_chunks_{self.embed_dim}"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Load settings once. Raises a clear error listing any missing values."""
+    return Settings()
