@@ -28,6 +28,7 @@ def test_spread_order_small_list_unchanged():
 def test_query_requires_topic_in_title():
     q = _settings().pmc_query
     assert "alzheimer*[ti]" in q and "dementia[ti]" in q and "open access[filter]" in q
+    assert "diet*[ti]" in q and "cognit*[ti]" not in q  # nutrition in title; no broad cognit*
 
 
 class FakePMC:

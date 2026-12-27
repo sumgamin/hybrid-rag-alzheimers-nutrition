@@ -12,7 +12,7 @@ import requests
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 TOOL_NAME = "hybrid-rag-alzheimers-nutrition"
-MAX_CANDIDATES = 3000  # IDs to consider; NCBI allows up to 10,000 per search
+MAX_CANDIDATES = 10000  # IDs to consider (NCBI's maximum per search)
 
 
 def spread_order(ids: list[str], n: int) -> list[str]:

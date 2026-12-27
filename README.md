@@ -77,7 +77,7 @@ Requires **Python 3.10+**.
 
 ### Ingestion details
 
-- **Search:** open-access papers from 2018 or later with **Alzheimer's, dementia or cognition in the title** and diet, nutrition, nutrients or food in the title or abstract. PMC lists the newest papers first, so papers are picked **evenly across the whole result list** to cover the full date range. Records without full text are skipped, and a summary of years and sample titles is printed for a quick check.
+- **Search:** open-access papers from 2018 or later with **both topics in the title**: Alzheimer's, dementia or cognitive decline/impairment/function, and a diet term (diet, nutrition, nutrients, food, vitamins, supplements, intake, Mediterranean, omega-3, polyphenols, fasting, ketogenic…). PMC lists the newest papers first, so papers are picked **evenly across the whole result list** to cover the full date range. Records without full text are skipped, and a summary of years and sample titles is printed for a quick check.
 - **Cleaning:** tables, figures, formulas, references and non-scientific sections (funding, conflicts of interest, author contributions…) are removed; sub-section headings are kept.
 - **Chunking:** each section is split on its own (paragraphs → sentences → words) into ≤400-token chunks with 60 tokens of overlap, counted with `tiktoken`. Chunk IDs look like `PMC1234567::c12` and are shared by vector search and BM25.
 - **Embeddings:** each chunk is embedded with a short header (paper title + section) for context; BM25 and the LLM use the plain text.
