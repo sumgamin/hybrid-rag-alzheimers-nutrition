@@ -1,9 +1,10 @@
 """Build the real pipeline from settings (OpenAI + Supabase)."""
 from __future__ import annotations
 
+import httpx
 from langchain_core.output_parsers import StrOutputParser
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
-from supabase import create_client
+from supabase import ClientOptions, create_client
 
 from .config import Settings
 from .pipeline import RAGPipeline, SubQueries
@@ -11,8 +12,28 @@ from .prompts import ANSWER_PROMPT, DECOMPOSE_PROMPT
 from .retrievers import BM25Retriever, DenseRetriever, load_all_chunks
 
 
+def make_http_client() -> httpx.Client:
+    """HTTP/1.1 connection pool for Supabase.
+
+    supabase-py defaults to one shared HTTP/2 connection. Our searches run in
+    parallel threads, and sharing that connection caused random
+    `ReadError: [Errno 35] Resource temporarily unavailable`. With HTTP/1.1 each
+    thread gets its own pooled connection; idle ones are dropped after 30 s so
+    we never reuse a connection the server already closed.
+    """
+    return httpx.Client(
+        http2=False,
+        timeout=httpx.Timeout(30.0, connect=10.0),
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=30.0),
+    )
+
+
 def build_pipeline(settings: Settings) -> RAGPipeline:
-    client = create_client(settings.supabase_url, settings.supabase_service_key)
+    client = create_client(
+        settings.supabase_url,
+        settings.supabase_service_key,
+        options=ClientOptions(httpx_client=make_http_client()),
+    )
     embedder = OpenAIEmbeddings(
         model=settings.embed_model,
         dimensions=settings.embed_dim,  # must match the vectors in Supabase

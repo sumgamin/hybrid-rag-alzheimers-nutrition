@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI, Request
@@ -16,7 +18,32 @@ from pydantic import BaseModel, Field
 from .config import get_settings
 from .pipeline import DISCLAIMER, RAGPipeline
 
-logging.basicConfig(level=logging.INFO)
+def setup_logging(log_dir: str | Path = "logs") -> None:
+    """Log to the terminal and to logs/app.log (rotates at 2 MB, keeps 3 old files).
+
+    The file lets errors be read later without copying them from the terminal.
+    """
+    log_dir = Path(log_dir)
+    log_dir.mkdir(exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file_handler = RotatingFileHandler(log_dir / "app.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    file_handler.setFormatter(fmt)
+    console = logging.StreamHandler()
+    console.setFormatter(fmt)
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if not any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+        root.addHandler(file_handler)
+        root.addHandler(console)
+    # uvicorn's own errors (tracebacks) go to the file too
+    for name in ("uvicorn.error",):
+        logging.getLogger(name).addHandler(file_handler)
+    # Quiet per-request noise from HTTP libraries
+    for name in ("httpx", "httpcore", "openai", "hpack"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+setup_logging()
 
 log = logging.getLogger("rag")
 

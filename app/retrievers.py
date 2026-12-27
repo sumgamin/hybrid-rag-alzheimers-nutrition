@@ -10,11 +10,33 @@ so fusion can tell when they found the same chunk.
 """
 from __future__ import annotations
 
+import logging
 import re
+import time
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Callable, Protocol, TypeVar
 
+import httpx
 from rank_bm25 import BM25Okapi
+
+log = logging.getLogger("rag")
+T = TypeVar("T")
+
+# Network hiccups worth one more try (dropped/reset connections, timeouts).
+TRANSIENT_ERRORS = (httpx.TransportError,)
+
+
+def with_retry(fn: Callable[[], T], attempts: int = 2, delay: float = 0.5) -> T:
+    """Run fn, retrying transient network errors with a short, growing delay."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except TRANSIENT_ERRORS as exc:
+            if attempt == attempts:
+                raise
+            log.warning("Transient error (%s), retrying in %.1fs", type(exc).__name__, delay * attempt)
+            time.sleep(delay * attempt)
+    raise AssertionError("unreachable")
 
 
 @dataclass
@@ -42,6 +64,8 @@ class Retriever(Protocol):
 class Embedder(Protocol):
     def embed_query(self, text: str) -> list[float]: ...
 
+    def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
+
 
 # --------------------------------------------------------------------------
 # Dense retrieval (Supabase pgvector)
@@ -54,13 +78,21 @@ class DenseRetriever:
         self.embedder = embedder
         self.match_function = match_function  # e.g. match_chunks_1536
         self.k = k
+        self._vectors: dict[str, list[float]] = {}
+
+    def prepare(self, queries: list[str]) -> None:
+        """Embed all queries in ONE OpenAI call before the parallel searches."""
+        vectors = with_retry(lambda: self.embedder.embed_documents(queries))
+        self._vectors = dict(zip(queries, vectors))
 
     def search(self, query: str) -> list[Hit]:
-        vector = self.embedder.embed_query(query)
-        rows = (
-            self.client.rpc(self.match_function, {"query_embedding": vector, "match_count": self.k})
-            .execute()
-            .data
+        vector = self._vectors.get(query)
+        if vector is None:  # not prepared (e.g. called directly)
+            vector = with_retry(lambda: self.embedder.embed_query(query))
+        rows = with_retry(
+            lambda: self.client.rpc(
+                self.match_function, {"query_embedding": vector, "match_count": self.k}
+            ).execute().data
         ) or []
         return [
             Hit(r["id"], r["paper_id"], r.get("title") or "", r["content"], r.get("metadata") or {}, r["similarity"])

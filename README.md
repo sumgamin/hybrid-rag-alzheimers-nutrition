@@ -90,6 +90,8 @@ Requires **Python 3.10+**.
    ```
    The response contains the `answer` with `[n]` citations, the `sources` (PMC ID, title, section, link, and whether dense search, BM25 or both found it), the `sub_queries` used, and timings. `/v1/retrieve` returns the fused chunks without calling the answer LLM.
 
+   Logs go to the terminal and to `logs/app.log` (git-ignored, rotates at 2 MB). Each `/v1/ask` writes one summary line (sub-queries, sources, failed searches, timings), and any error writes its full traceback there.
+
 ### Ingestion details
 
 - **Search:** open-access papers from 2018 or later with **both topics in the title**: Alzheimer's, dementia or cognitive decline/impairment/function, and a diet term (diet, nutrition, nutrients, food, vitamins, supplements, intake, Mediterranean, omega-3, polyphenols, fasting, ketogenic…). PMC lists the newest papers first, so papers are picked **evenly across the whole result list** to cover the full date range. Records without full text are skipped, and a summary of years and sample titles is printed for a quick check.
@@ -105,6 +107,7 @@ Requires **Python 3.10+**.
 - **Two-stage fusion:** dense + BM25 per sub-query (top 3), then across sub-queries (top 7), so no single sub-query dominates.
 - **Parallel retrieval:** LangChain `RunnableParallel` runs both retrievers at once, and `.batch()` runs all sub-queries at once (5 queries × 2 retrievers = 10 searches concurrently).
 - **Original question always searched**, plus LLM sub-queries from **structured output** (no fragile JSON parsing; falls back to the question alone if the LLM step fails).
+- **Resilient retrieval:** all sub-queries are embedded in **one** OpenAI call; network errors get one retry with a short backoff; if a single search still fails, the answer is built from the other searches and the response carries a `warnings` field (the request only fails if every search fails). Supabase uses an **HTTP/1.1 connection pool**, since parallel threads sharing supabase-py's default HTTP/2 connection caused intermittent `ReadError`s.
 - **BM25 in memory** (`rank_bm25`): free and fast at a few thousand chunks, behind a small `Retriever` interface so it can move to Elasticsearch/OpenSearch at scale.
 - **Grounded answers:** the LLM may only use the numbered excerpts, must cite them, says so when the papers don't cover a question, and every response carries a "not medical advice" notice.
 

@@ -10,6 +10,7 @@ Retrieval runs exactly once per request.
 """
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 
@@ -19,6 +20,8 @@ from pydantic import BaseModel, Field
 from .fusion import Fused, rrf
 from .prompts import format_context
 from .retrievers import Retriever
+
+log = logging.getLogger("rag")
 
 DISCLAIMER = (
     "For research and educational purposes only. This is not medical advice; "
@@ -39,6 +42,8 @@ class Retrieval:
     results: list[Fused]
     found_by: dict[str, set[str]] = field(default_factory=dict)  # chunk id -> {"dense", "bm25"}
     ms: float = 0.0
+    failed: int = 0   # searches that failed (results may be incomplete)
+    total: int = 0    # searches attempted
 
 
 def pmc_url(pmcid: str) -> str:
@@ -65,11 +70,24 @@ class RAGPipeline:
         self.rrf_k = rrf_k
         self.chunks_indexed = len(getattr(bm25, "hits", []))
         self.info: dict = {}  # model names etc., shown by /health
+        self.dense = dense
         # Both retrievers run at the same time for each query (RunnableParallel);
         # .batch() then runs all queries at the same time (thread pool).
         self.per_query = RunnableParallel(
-            {dense.name: RunnableLambda(dense.search), bm25.name: RunnableLambda(bm25.search)}
+            {dense.name: RunnableLambda(self._safe(dense)), bm25.name: RunnableLambda(self._safe(bm25))}
         )
+
+    @staticmethod
+    def _safe(retriever: Retriever):
+        """Graceful degradation: a failed search returns None instead of failing
+        the whole request; the other searches still contribute results."""
+        def search(query: str):
+            try:
+                return retriever.search(query)
+            except Exception as exc:
+                log.warning("%s search failed for %r: %s: %s", retriever.name, query[:80], type(exc).__name__, exc)
+                return None
+        return search
 
     # -- step 1 -------------------------------------------------------------
     def decompose(self, question: str) -> list[str]:
@@ -91,11 +109,23 @@ class RAGPipeline:
     def retrieve(self, question: str) -> Retrieval:
         start = time.perf_counter()
         queries = self.decompose(question)
+        prepare = getattr(self.dense, "prepare", None)
+        if prepare:  # one batched embedding call for all queries
+            try:
+                prepare(queries)
+            except Exception as exc:
+                log.warning("Batch embedding failed (%s); embedding per query instead", type(exc).__name__)
         per_query_results = self.per_query.batch(queries)  # [{"dense": [...], "bm25": [...]}, ...]
+
+        total = sum(len(r) for r in per_query_results)
+        failed = sum(1 for r in per_query_results for hits in r.values() if hits is None)
+        if failed == total:
+            raise RuntimeError(f"All {total} searches failed")
 
         found_by: dict[str, set[str]] = {}
         per_query_top: dict[str, list] = {}
         for i, lists in enumerate(per_query_results):
+            lists = {name: hits or [] for name, hits in lists.items()}
             for name, hits in lists.items():
                 for h in hits:
                     found_by.setdefault(h.id, set()).add(name)
@@ -103,7 +133,7 @@ class RAGPipeline:
             per_query_top[f"q{i}"] = [f.hit for f in fused]
 
         final = rrf(per_query_top, self.rrf_k)[: self.final_top]
-        return Retrieval(queries, final, found_by, (time.perf_counter() - start) * 1000)
+        return Retrieval(queries, final, found_by, (time.perf_counter() - start) * 1000, failed, total)
 
     # -- step 4 -------------------------------------------------------------
     def ask(self, question: str) -> dict:
@@ -118,8 +148,11 @@ class RAGPipeline:
         else:
             answer = NO_RESULTS
         gen_ms = (time.perf_counter() - start) * 1000
+        log.info("ask | queries=%d sources=%d failed_searches=%d/%d retrieval=%dms generation=%dms | %s",
+                 len(retrieval.queries), len(sources), retrieval.failed, retrieval.total,
+                 retrieval.ms, gen_ms, question[:120])
 
-        return {
+        out = {
             "question": question,
             "answer": answer,
             "sources": [{k: v for k, v in s.items() if k != "text"} | {"snippet": s["text"][:300]} for s in sources],
@@ -127,6 +160,9 @@ class RAGPipeline:
             "timings_ms": {"retrieval": round(retrieval.ms), "generation": round(gen_ms)},
             "disclaimer": DISCLAIMER,
         }
+        if retrieval.failed:
+            out["warnings"] = [f"{retrieval.failed} of {retrieval.total} searches failed; results may be incomplete."]
+        return out
 
     def _source(self, n: int, fused: Fused, retrieval: Retrieval) -> dict:
         h = fused.hit
