@@ -4,7 +4,7 @@ question
   -> LLM splits it into sub-queries (+ the original question)
   -> for every query, in parallel: dense search + BM25 search, in parallel
   -> RRF per query, then RRF across queries
-  -> rerank on:  ~20 candidates -> LLM scores each 0-10 -> best first
+  -> rerank on:  ~15 candidates -> LLM scores each 0-10 -> best first
      rerank off: RRF order (top 3 per query)
   -> at most 2 chunks per paper, keep top 7
   -> LLM answers from those chunks, citing them as [1]..[7]
@@ -71,7 +71,7 @@ class RAGPipeline:
         rrf_k: int = 60,
         reranker: LLMReranker | None = None,
         rerank_default: bool = True,
-        rerank_candidates: int = 20,
+        rerank_candidates: int = 15,
         rerank_min_score: int = 2,
         max_per_paper: int = 2,  # 0 = no limit
     ):
