@@ -12,6 +12,22 @@ import requests
 
 EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 TOOL_NAME = "hybrid-rag-alzheimers-nutrition"
+MAX_CANDIDATES = 3000  # IDs to consider; NCBI allows up to 10,000 per search
+
+
+def spread_order(ids: list[str], n: int) -> list[str]:
+    """Reorder IDs so the first n are spread evenly across the whole list.
+
+    PMC returns the newest papers first, so taking the first 100 gives only
+    recent papers. Picking evenly spaced IDs covers the full date range; the
+    rest follow as backups for papers without full text.
+    """
+    if n <= 0 or len(ids) <= n:
+        return list(ids)
+    step = len(ids) / n
+    picked = [ids[int(i * step)] for i in range(n)]
+    chosen = set(picked)
+    return picked + [i for i in ids if i not in chosen]
 
 
 class PMCClient:
@@ -46,14 +62,15 @@ class PMCClient:
             time.sleep(2 ** attempt)  # back off: 1s, 2s, 4s, 8s
         raise RuntimeError(f"NCBI request to {endpoint} failed after retries: {last_error}")
 
-    def search(self, query: str, min_year: int, retmax: int) -> list[str]:
-        """Return PMC numeric IDs matching the query, published from min_year on."""
+    def search(self, query: str, min_year: int, retmax: int = MAX_CANDIDATES) -> tuple[list[str], int]:
+        """Return (PMC numeric IDs, total match count) for papers from min_year on."""
         term = f'({query}) AND ("{min_year}"[pdat] : "3000"[pdat])'
         resp = self._get(
             "esearch.fcgi",
             {"db": "pmc", "term": term, "retmax": retmax, "retmode": "json"},
         )
-        return resp.json()["esearchresult"]["idlist"]
+        result = resp.json()["esearchresult"]
+        return result["idlist"], int(result.get("count", 0))
 
     def fetch_xml(self, ids: list[str]) -> bytes:
         """Fetch full-text JATS XML for several papers in one request."""

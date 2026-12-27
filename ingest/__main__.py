@@ -5,6 +5,7 @@
     python -m ingest upload     # save chunk text to Supabase `chunks`
     python -m ingest embed      # embed chunks -> chunk_embeddings_<EMBED_DIM>
     python -m ingest all        # all of the above, in order
+    python -m ingest reset      # delete data/ and all Supabase rows, to start over
 
 Every step can be re-run safely: downloaded papers are cached and chunks that
 already have a vector are skipped.
@@ -13,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
+from collections import Counter
 from pathlib import Path
 
 from app.config import get_settings
@@ -29,20 +32,22 @@ FETCH_BATCH = 20                    # papers per NCBI request
 
 
 def cmd_download(settings) -> None:
-    from .pmc import PMCClient
+    from .pmc import PMCClient, spread_order
 
     PAPERS_DIR.mkdir(parents=True, exist_ok=True)
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     have = {p.stem for p in PAPERS_DIR.glob("*.json")}
     if len(have) >= settings.max_papers:
-        print(f"Already have {len(have)} papers (MAX_PAPERS={settings.max_papers}). Skipping download.")
+        print(f"Already have {len(have)} papers (MAX_PAPERS={settings.max_papers}). Skipping download.\n"
+              "To start over, run `python -m ingest reset` first.")
         return
 
     client = PMCClient(settings.ncbi_email, settings.ncbi_api_key)
-    # Ask for extra IDs: some open-access records have no full-text body.
-    ids = client.search(settings.pmc_query, settings.min_year, retmax=settings.max_papers * 3)
-    print(f"PMC search returned {len(ids)} candidate papers.")
-    todo = [i for i in ids if f"PMC{i}" not in have]
+    ids, total = client.search(settings.pmc_query, settings.min_year)
+    print(f"PMC search: {total} matching papers; considering {len(ids)}.")
+    # Spread picks across the whole date range; extra IDs are backups for
+    # open-access records that have no full-text body.
+    todo = [i for i in spread_order(ids, settings.max_papers) if f"PMC{i}" not in have]
 
     saved = len(have)
     for start in range(0, len(todo), FETCH_BATCH):
@@ -58,6 +63,17 @@ def cmd_download(settings) -> None:
             saved += 1
         print(f"  saved {saved}/{settings.max_papers} papers")
     print(f"Done: {saved} papers in {PAPERS_DIR}/")
+    print_paper_summary()
+
+
+def print_paper_summary() -> None:
+    """Years and sample titles, to sanity-check the corpus before embedding."""
+    papers = load_papers()
+    years = Counter(p.year for p in papers)
+    print("Papers per year:", ", ".join(f"{y}: {n}" for y, n in sorted(years.items(), key=lambda x: x[0] or 0)))
+    print("Sample titles:")
+    for p in papers[:: max(1, len(papers) // 8)][:8]:
+        print(f"  - [{p.year}] {p.title[:100]}")
 
 
 def load_papers() -> list[Paper]:
@@ -105,15 +121,35 @@ def cmd_embed(settings) -> None:
           f"-> `{settings.embeddings_table}` ({len(chunks) - n} already there).")
 
 
+def cmd_reset(settings, yes: bool = False) -> None:
+    """Delete local data/ and every row in Supabase, to start ingestion fresh."""
+    if not yes:
+        answer = input("This deletes data/ and ALL chunks and embeddings in Supabase. Type 'yes' to continue: ")
+        if answer.strip().lower() != "yes":
+            sys.exit("Cancelled.")
+    if DATA_DIR.exists():
+        shutil.rmtree(DATA_DIR)
+        print(f"Deleted local {DATA_DIR}/")
+    from .store import clear_supabase, make_supabase
+
+    client = make_supabase(settings.supabase_url, settings.supabase_service_key)
+    clear_supabase(client)
+    print("Cleared Supabase `chunks` (embeddings tables are cleared with it).")
+
+
 COMMANDS = {"download": cmd_download, "chunk": cmd_chunk, "upload": cmd_upload, "embed": cmd_embed}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m ingest", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=[*COMMANDS, "all"])
+    parser.add_argument("step", choices=[*COMMANDS, "all", "reset"])
+    parser.add_argument("--yes", action="store_true", help="skip the confirmation for reset")
     args = parser.parse_args()
     settings = get_settings()
+    if args.step == "reset":
+        cmd_reset(settings, yes=args.yes)
+        return
     steps = list(COMMANDS) if args.step == "all" else [args.step]
     for step in steps:
         print(f"== {step} ==")

@@ -27,9 +27,11 @@ class Settings(BaseSettings):
     # --- Paper selection (PubMed Central open access) --------------------
     ncbi_email: str = Field("", alias="NCBI_EMAIL")
     ncbi_api_key: str = Field("", alias="NCBI_API_KEY")
+    # Alzheimer's/dementia/cognition must be in the TITLE (keeps papers on
+    # topic); the nutrition term can be in the title or abstract.
     pmc_query: str = Field(
-        "(alzheimer*[tiab] OR dementia[tiab]) AND "
-        "(diet*[tiab] OR nutrition*[tiab] OR nutrient*[tiab]) AND "
+        "(alzheimer*[ti] OR dementia[ti] OR cognit*[ti]) AND "
+        "(diet*[tiab] OR nutrition*[tiab] OR nutrient*[tiab] OR food*[tiab]) AND "
         "open access[filter]",
         alias="PMC_QUERY",
     )

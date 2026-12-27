@@ -42,6 +42,12 @@ def upload_chunks(client, chunks: list[Chunk]) -> int:
     return len(chunks)
 
 
+def clear_supabase(client) -> None:
+    """Delete every chunk. Embedding rows go too (ON DELETE CASCADE)."""
+    # Supabase requires a filter on delete; this one matches every row.
+    client.table("chunks").delete().neq("id", "").execute()
+
+
 def existing_embedding_ids(client, table: str) -> set[str]:
     """Chunk IDs that already have a vector in this table (to skip re-embedding)."""
     ids: set[str] = set()

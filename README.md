@@ -72,12 +72,12 @@ Requires **Python 3.10+**.
    python -m ingest upload     # chunk text -> Supabase `chunks`
    python -m ingest embed      # vectors -> Supabase `chunk_embeddings_1536`
    ```
-   Or run everything with `python -m ingest all`.
+   Or run everything with `python -m ingest all`. To start over (new query, new chunk size), run `python -m ingest reset` first: it deletes `data/` and all rows in Supabase.
 5. **Run the API** *(planned)*
 
 ### Ingestion details
 
-- **Search:** papers whose title/abstract mention Alzheimer's or dementia and diet, nutrition or nutrients, open access, published 2018 or later. Records without full text are skipped.
+- **Search:** open-access papers from 2018 or later with **Alzheimer's, dementia or cognition in the title** and diet, nutrition, nutrients or food in the title or abstract. PMC lists the newest papers first, so papers are picked **evenly across the whole result list** to cover the full date range. Records without full text are skipped, and a summary of years and sample titles is printed for a quick check.
 - **Cleaning:** tables, figures, formulas, references and non-scientific sections (funding, conflicts of interest, author contributions…) are removed; sub-section headings are kept.
 - **Chunking:** each section is split on its own (paragraphs → sentences → words) into ≤400-token chunks with 60 tokens of overlap, counted with `tiktoken`. Chunk IDs look like `PMC1234567::c12` and are shared by vector search and BM25.
 - **Embeddings:** each chunk is embedded with a short header (paper title + section) for context; BM25 and the LLM use the plain text.
