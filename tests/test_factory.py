@@ -17,6 +17,8 @@ def test_build_pipeline_wiring(monkeypatch):
                  SUPABASE_SERVICE_KEY="k", EMBED_DIM=512)
     p = factory.build_pipeline(s)
     assert p.chunks_indexed == 1
-    assert p.info == {"llm_model": "gpt-6-luna", "embed_model": "text-embedding-3-small", "embed_dim": 512}
+    assert p.info == {"llm_model": "gpt-6-luna", "embed_model": "text-embedding-3-small", "embed_dim": 512,
+                      "rerank_default": True, "max_per_paper": 2}
+    assert p.reranker is not None and p.max_per_paper == 2
     assert p.per_query.steps__.keys() == {"dense", "bm25"}
     assert seen["http2"] is False  # HTTP/1.1 pool: avoids the shared HTTP/2 ReadError

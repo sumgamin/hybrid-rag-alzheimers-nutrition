@@ -39,7 +39,7 @@ def setup_logging(log_dir: str | Path = "logs") -> None:
     for name in ("uvicorn.error",):
         logging.getLogger(name).addHandler(file_handler)
     # Quiet per-request noise from HTTP libraries
-    for name in ("httpx", "httpcore", "openai", "hpack"):
+    for name in ("httpx", "httpx2", "httpcore", "openai", "hpack"):
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
@@ -51,6 +51,8 @@ log = logging.getLogger("rag")
 class Question(BaseModel):
     question: str = Field(..., min_length=3, max_length=500,
                           examples=["Does the Mediterranean diet slow cognitive decline?"])
+    rerank: bool | None = Field(None, description="LLM reranking on/off for this request; "
+                                                  "leave empty to use the server default (RERANK).")
 
 
 def _default_factory() -> RAGPipeline:
@@ -69,7 +71,7 @@ def create_app(pipeline_factory: Callable[[], RAGPipeline] = _default_factory) -
 
     app = FastAPI(
         title="Hybrid RAG: Alzheimer's & Nutrition",
-        description="Hybrid search (pgvector + BM25 + Reciprocal Rank Fusion) over open-access "
+        description="Hybrid search (pgvector + BM25 + Reciprocal Rank Fusion + LLM reranking) over open-access "
                     "PubMed Central papers. " + DISCLAIMER,
         version="0.1.0",
         lifespan=lifespan,
@@ -90,23 +92,26 @@ def create_app(pipeline_factory: Callable[[], RAGPipeline] = _default_factory) -
     def retrieve(body: Question):
         """Sub-queries and fused chunks, without calling the answer LLM (useful for debugging)."""
         pipeline: RAGPipeline = app.state.pipeline
-        r = pipeline.retrieve(body.question)
+        r = pipeline.retrieve(body.question, body.rerank)
         return {
             "sub_queries": r.queries,
             "results": [
                 {"rank": i, "chunk_id": f.hit.id, "pmcid": f.hit.paper_id, "title": f.hit.title,
-                 "section": f.hit.metadata.get("section", ""), "rrf_score": round(f.score, 5),
+                 "section": f.hit.metadata.get("section", ""),
+                 "rerank_score": r.rerank_scores.get(f.hit.id), "rrf_score": round(f.score, 5),
                  "found_by": sorted(r.found_by.get(f.hit.id, set())),
                  "matched_queries": len(f.ranks), "snippet": f.hit.content[:300]}
                 for i, f in enumerate(r.results, start=1)
             ],
-            "timings_ms": {"retrieval": round(r.ms)},
+            "reranked": r.reranked,
+            "timings_ms": {**r.timings, "retrieval": round(r.ms)},
+            **({"warnings": r.warnings} if r.warnings else {}),
         }
 
     @app.post("/v1/ask")
     def ask(body: Question):
         """Answer a question from the papers, with numbered citations."""
-        return app.state.pipeline.ask(body.question)
+        return app.state.pipeline.ask(body.question, body.rerank)
 
     return app
 

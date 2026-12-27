@@ -3,7 +3,10 @@
 question
   -> LLM splits it into sub-queries (+ the original question)
   -> for every query, in parallel: dense search + BM25 search, in parallel
-  -> RRF per query (keep top 3), then RRF across queries (keep top 7)
+  -> RRF per query, then RRF across queries
+  -> rerank on:  ~20 candidates -> LLM scores each 0-10 -> best first
+     rerank off: RRF order (top 3 per query)
+  -> at most 2 chunks per paper, keep top 7
   -> LLM answers from those chunks, citing them as [1]..[7]
 
 Retrieval runs exactly once per request.
@@ -19,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from .fusion import Fused, rrf
 from .prompts import format_context
+from .rerank import LLMReranker
 from .retrievers import Retriever
 
 log = logging.getLogger("rag")
@@ -44,6 +48,10 @@ class Retrieval:
     ms: float = 0.0
     failed: int = 0   # searches that failed (results may be incomplete)
     total: int = 0    # searches attempted
+    reranked: bool = False
+    rerank_scores: dict[str, int] = field(default_factory=dict)  # chunk id -> 0-10
+    timings: dict[str, float] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
 
 def pmc_url(pmcid: str) -> str:
@@ -61,7 +69,17 @@ class RAGPipeline:
         per_query_top: int = 3,
         final_top: int = 7,
         rrf_k: int = 60,
+        reranker: LLMReranker | None = None,
+        rerank_default: bool = True,
+        rerank_candidates: int = 20,
+        rerank_min_score: int = 2,
+        max_per_paper: int = 2,  # 0 = no limit
     ):
+        self.reranker = reranker
+        self.rerank_default = rerank_default
+        self.rerank_candidates = rerank_candidates
+        self.rerank_min_score = rerank_min_score
+        self.max_per_paper = max_per_paper
         self.decomposer = decomposer
         self.answerer = answerer
         self.num_subqueries = num_subqueries
@@ -105,10 +123,15 @@ class RAGPipeline:
                 queries.append(q)
         return queries
 
-    # -- steps 2-3 ----------------------------------------------------------
-    def retrieve(self, question: str) -> Retrieval:
+    # -- steps 2-4 ----------------------------------------------------------
+    def retrieve(self, question: str, rerank: bool | None = None) -> Retrieval:
         start = time.perf_counter()
+        use_rerank = self.reranker is not None and (self.rerank_default if rerank is None else rerank)
+        warnings: list[str] = []
+
         queries = self.decompose(question)
+        t_decompose = time.perf_counter()
+
         prepare = getattr(self.dense, "prepare", None)
         if prepare:  # one batched embedding call for all queries
             try:
@@ -116,12 +139,17 @@ class RAGPipeline:
             except Exception as exc:
                 log.warning("Batch embedding failed (%s); embedding per query instead", type(exc).__name__)
         per_query_results = self.per_query.batch(queries)  # [{"dense": [...], "bm25": [...]}, ...]
+        t_search = time.perf_counter()
 
         total = sum(len(r) for r in per_query_results)
         failed = sum(1 for r in per_query_results for hits in r.values() if hits is None)
         if failed == total:
             raise RuntimeError(f"All {total} searches failed")
+        if failed:
+            warnings.append(f"{failed} of {total} searches failed; results may be incomplete.")
 
+        # With reranking, keep every hit per query so the reranker sees a wider pool.
+        keep = None if use_rerank else self.per_query_top
         found_by: dict[str, set[str]] = {}
         per_query_top: dict[str, list] = {}
         for i, lists in enumerate(per_query_results):
@@ -129,15 +157,51 @@ class RAGPipeline:
             for name, hits in lists.items():
                 for h in hits:
                     found_by.setdefault(h.id, set()).add(name)
-            fused = rrf(lists, self.rrf_k)[: self.per_query_top]
+            fused = rrf(lists, self.rrf_k)[:keep]
             per_query_top[f"q{i}"] = [f.hit for f in fused]
+        pool = rrf(per_query_top, self.rrf_k)
 
-        final = rrf(per_query_top, self.rrf_k)[: self.final_top]
-        return Retrieval(queries, final, found_by, (time.perf_counter() - start) * 1000, failed, total)
+        scores: dict[str, int] = {}
+        reranked = False
+        if use_rerank:
+            pool = pool[: self.rerank_candidates]
+            try:
+                scores = self.reranker.score(question, [f.hit for f in pool])
+                order = {f.hit.id: i for i, f in enumerate(pool)}
+                # Best score first; RRF order breaks ties.
+                pool = sorted(pool, key=lambda f: (-scores[f.hit.id], order[f.hit.id]))
+                pool = [f for f in pool if scores[f.hit.id] >= self.rerank_min_score]
+                reranked = True
+            except Exception as exc:
+                log.warning("Rerank failed (%s: %s); using RRF order", type(exc).__name__, exc)
+                warnings.append("Reranking failed; results are in RRF order.")
+        t_rerank = time.perf_counter()
+
+        final = self._cap_per_paper(pool)[: self.final_top]
+        ms = lambda a, b: round((b - a) * 1000)  # noqa: E731
+        timings = {"decompose": ms(start, t_decompose), "search": ms(t_decompose, t_search)}
+        if use_rerank:
+            timings["rerank"] = ms(t_search, t_rerank)
+        return Retrieval(queries, final, found_by, (time.perf_counter() - start) * 1000, failed, total,
+                         reranked, scores, timings, warnings)
+
+    def _cap_per_paper(self, fused: list[Fused]) -> list[Fused]:
+        """Keep at most max_per_paper chunks from any one paper, so one long
+        review can't fill every slot."""
+        if not self.max_per_paper:
+            return fused
+        counts: dict[str, int] = {}
+        kept = []
+        for f in fused:
+            paper = f.hit.paper_id
+            if counts.get(paper, 0) < self.max_per_paper:
+                counts[paper] = counts.get(paper, 0) + 1
+                kept.append(f)
+        return kept
 
     # -- step 4 -------------------------------------------------------------
-    def ask(self, question: str) -> dict:
-        retrieval = self.retrieve(question)
+    def ask(self, question: str, rerank: bool | None = None) -> dict:
+        retrieval = self.retrieve(question, rerank)
         sources = [self._source(n, f, retrieval) for n, f in enumerate(retrieval.results, start=1)]
 
         start = time.perf_counter()
@@ -148,20 +212,22 @@ class RAGPipeline:
         else:
             answer = NO_RESULTS
         gen_ms = (time.perf_counter() - start) * 1000
-        log.info("ask | queries=%d sources=%d failed_searches=%d/%d retrieval=%dms generation=%dms | %s",
-                 len(retrieval.queries), len(sources), retrieval.failed, retrieval.total,
-                 retrieval.ms, gen_ms, question[:120])
+        log.info("ask | rerank=%s queries=%d sources=%d papers=%d failed_searches=%d/%d %s generation=%dms | %s",
+                 "on" if retrieval.reranked else "off", len(retrieval.queries), len(sources),
+                 len({s["pmcid"] for s in sources}), retrieval.failed, retrieval.total,
+                 " ".join(f"{k}={v}ms" for k, v in retrieval.timings.items()), gen_ms, question[:120])
 
         out = {
             "question": question,
             "answer": answer,
             "sources": [{k: v for k, v in s.items() if k != "text"} | {"snippet": s["text"][:300]} for s in sources],
             "sub_queries": retrieval.queries,
-            "timings_ms": {"retrieval": round(retrieval.ms), "generation": round(gen_ms)},
+            "reranked": retrieval.reranked,
+            "timings_ms": {**retrieval.timings, "retrieval": round(retrieval.ms), "generation": round(gen_ms)},
             "disclaimer": DISCLAIMER,
         }
-        if retrieval.failed:
-            out["warnings"] = [f"{retrieval.failed} of {retrieval.total} searches failed; results may be incomplete."]
+        if retrieval.warnings:
+            out["warnings"] = retrieval.warnings
         return out
 
     def _source(self, n: int, fused: Fused, retrieval: Retrieval) -> dict:
@@ -174,6 +240,7 @@ class RAGPipeline:
             "section": h.metadata.get("section", ""),
             "year": h.metadata.get("year"),
             "url": pmc_url(h.paper_id),
+            "rerank_score": retrieval.rerank_scores.get(h.id),
             "rrf_score": round(fused.score, 5),
             "found_by": sorted(retrieval.found_by.get(h.id, set())),
             "matched_queries": len(fused.ranks),

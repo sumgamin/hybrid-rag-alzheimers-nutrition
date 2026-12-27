@@ -9,6 +9,7 @@ from supabase import ClientOptions, create_client
 from .config import Settings
 from .pipeline import RAGPipeline, SubQueries
 from .prompts import ANSWER_PROMPT, DECOMPOSE_PROMPT
+from .rerank import RERANK_PROMPT, LLMReranker, RerankScores
 from .retrievers import BM25Retriever, DenseRetriever, load_all_chunks
 
 
@@ -54,7 +55,13 @@ def build_pipeline(settings: Settings) -> RAGPipeline:
         per_query_top=settings.per_query_top,
         final_top=settings.final_top,
         rrf_k=settings.rrf_k,
+        reranker=LLMReranker(RERANK_PROMPT | llm.with_structured_output(RerankScores)),
+        rerank_default=settings.rerank,
+        rerank_candidates=settings.rerank_candidates,
+        rerank_min_score=settings.rerank_min_score,
+        max_per_paper=settings.max_per_paper,
     )
     pipeline.info = {"llm_model": settings.llm_model, "embed_model": settings.embed_model,
-                     "embed_dim": settings.embed_dim}
+                     "embed_dim": settings.embed_dim, "rerank_default": settings.rerank,
+                     "max_per_paper": settings.max_per_paper}
     return pipeline
