@@ -69,3 +69,10 @@ def test_download_saves_full_text_and_reset_clears(tmp_path, monkeypatch, capsys
     cli.cmd_reset(_settings(), yes=True)
     assert not (tmp_path / "data").exists()
     assert deleted == [("id", "")]
+
+
+def test_supabase_url_is_normalised():
+    for raw in ["https://abc.supabase.co", "https://abc.supabase.co/",
+                "https://abc.supabase.co/rest/v1", "https://abc.supabase.co/rest/v1/"]:
+        assert Settings(_env_file=None, OPENAI_API_KEY="x", SUPABASE_URL=raw,
+                        SUPABASE_SERVICE_KEY="k").supabase_url == "https://abc.supabase.co"

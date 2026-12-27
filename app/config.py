@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     def _check(self) -> "Settings":
         if self.chunk_overlap >= self.chunk_tokens:
             raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_TOKENS")
+        # Accept the URL as copied from Supabase's Data API page
+        # ("https://<id>.supabase.co/rest/v1/"): the client adds /rest/v1 itself.
+        url = self.supabase_url.strip().rstrip("/")
+        if url.endswith("/rest/v1"):
+            url = url[: -len("/rest/v1")]
+        self.supabase_url = url
         return self
 
     # Names of the Supabase objects for the current embedding size, so
