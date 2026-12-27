@@ -1,6 +1,6 @@
 # Hybrid RAG: Alzheimer's Disease & Nutrition
 
-> 🚧 **Work in progress.** Building phase 1. Sections marked *(planned)* are not implemented yet.
+> 🚧 **Work in progress.** Phase 1 (ingestion, hybrid retrieval, API) works locally; Docker and AWS deployment are next.
 
 A retrieval-augmented generation (RAG) API that answers questions about **nutrition and Alzheimer's disease / dementia** using open-access research papers from **PubMed Central**. Every answer is grounded in retrieved paper excerpts and cites its sources.
 
@@ -36,7 +36,7 @@ flowchart LR
 | Keyword search | BM25 (`rank_bm25`), in memory |
 | LLM | OpenAI chat model (configurable) |
 | Orchestration | LangChain (LCEL) |
-| API | FastAPI *(planned)* |
+| API | FastAPI (`/v1/ask`, `/v1/retrieve`, `/health`) |
 | Packaging / deploy | Docker *(planned)*, AWS *(planned)* |
 
 ## Project structure
@@ -44,6 +44,12 @@ flowchart LR
 ```
 app/              # FastAPI app + retrieval pipeline
   config.py       # all settings, read from .env
+  retrievers.py   # dense (pgvector) + BM25 (in memory) retrievers
+  fusion.py       # Reciprocal Rank Fusion
+  pipeline.py     # decompose -> parallel hybrid retrieval -> 2-stage RRF -> cited answer
+  prompts.py      # LLM prompts
+  factory.py      # wires OpenAI + Supabase into the pipeline
+  main.py         # FastAPI app
 ingest/           # PMC papers -> chunks -> embeddings -> Supabase
   pmc.py          # NCBI E-utilities search + full-text download
   jats.py         # parse PMC XML into clean sections (drops tables, refs, funding...)
@@ -62,7 +68,7 @@ Requires **Python 3.10+**.
 3. **Install and test:**
    ```bash
    python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-   pip install -r requirements-ingest.txt
+   pip install -r requirements-ingest.txt   # API + ingestion + test packages
    pytest
    ```
 4. **Ingest papers** (each step is safe to re-run):
@@ -73,7 +79,16 @@ Requires **Python 3.10+**.
    python -m ingest embed      # vectors -> Supabase `chunk_embeddings_1536`
    ```
    Or run everything with `python -m ingest all`. To start over (new query, new chunk size), run `python -m ingest reset` first: it deletes `data/` and all rows in Supabase.
-5. **Run the API** *(planned)*
+5. **Run the API:**
+   ```bash
+   uvicorn app.main:app --reload
+   ```
+   Startup loads all chunks from Supabase into the BM25 index. Open **http://localhost:8000/docs** to try it in the browser, or:
+   ```bash
+   curl -s localhost:8000/v1/ask -H 'Content-Type: application/json' \
+     -d '{"question": "Does the Mediterranean diet slow cognitive decline?"}'
+   ```
+   The response contains the `answer` with `[n]` citations, the `sources` (PMC ID, title, section, link, and whether dense search, BM25 or both found it), the `sub_queries` used, and timings. `/v1/retrieve` returns the fused chunks without calling the answer LLM.
 
 ### Ingestion details
 
@@ -83,10 +98,21 @@ Requires **Python 3.10+**.
 - **Embeddings:** each chunk is embedded with a short header (paper title + section) for context; BM25 and the LLM use the plain text.
 - Downloaded papers stay in `data/` (git-ignored) and are not published in this repo.
 
+## Design decisions
+
+- **One shared chunk ID** (`PMC1234567::c12`) across pgvector and BM25, so RRF can recognise when both retrievers found the same chunk.
+- **RRF instead of score blending:** BM25 scores and cosine similarities are on different scales; RRF uses only ranks.
+- **Two-stage fusion:** dense + BM25 per sub-query (top 3), then across sub-queries (top 7), so no single sub-query dominates.
+- **Parallel retrieval:** LangChain `RunnableParallel` runs both retrievers at once, and `.batch()` runs all sub-queries at once (5 queries × 2 retrievers = 10 searches concurrently).
+- **Original question always searched**, plus LLM sub-queries from **structured output** (no fragile JSON parsing; falls back to the question alone if the LLM step fails).
+- **BM25 in memory** (`rank_bm25`): free and fast at a few thousand chunks, behind a small `Retriever` interface so it can move to Elasticsearch/OpenSearch at scale.
+- **Grounded answers:** the LLM may only use the numbered excerpts, must cite them, says so when the papers don't cover a question, and every response carries a "not medical advice" notice.
+
 ## Roadmap
 
 - [x] Supabase schema (text and embeddings stored separately)
 - [x] PMC ingestion: download → clean sections → chunk → embed → Supabase
-- [ ] Phase 1: hybrid retrieval → FastAPI → Docker
+- [x] Hybrid retrieval pipeline + FastAPI
+- [ ] Docker
 - [ ] Deploy to AWS
 - [ ] Phase 2: embedding dimensionality reduction (1536 → 512 / 256), with an evaluation of retrieval quality vs. storage and latency

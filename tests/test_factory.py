@@ -1,0 +1,15 @@
+import app.factory as factory
+from app.config import Settings
+from app.retrievers import Hit
+
+
+def test_build_pipeline_wiring(monkeypatch):
+    monkeypatch.setattr(factory, "create_client", lambda url, key: object())
+    monkeypatch.setattr(factory, "load_all_chunks",
+                        lambda client: [Hit("PMC1::c0", "PMC1", "T", "diet and dementia", {})])
+    s = Settings(_env_file=None, OPENAI_API_KEY="sk-test", SUPABASE_URL="https://abc.supabase.co/rest/v1/",
+                 SUPABASE_SERVICE_KEY="k", EMBED_DIM=512)
+    p = factory.build_pipeline(s)
+    assert p.chunks_indexed == 1
+    assert p.info == {"llm_model": "gpt-6-luna", "embed_model": "text-embedding-3-small", "embed_dim": 512}
+    assert p.per_query.steps__.keys() == {"dense", "bm25"}
