@@ -17,7 +17,7 @@ flowchart LR
     V --> F1[RRF: fuse per sub-query]
     B --> F1
     F1 --> F2[RRF: fuse across sub-queries]
-    F2 --> R[LLM rerank: score ~15 candidates 0-10]
+    F2 --> R[LLM rerank: score ~20 candidates 0-10]
     R --> C[Max 2 chunks per paper, top 7]
     C --> A[LLM: answer with citations]
 ```
@@ -25,7 +25,7 @@ flowchart LR
 1. **Query decomposition:** an LLM rewrites the question into several focused sub-queries (the original question is searched too).
 2. **Hybrid retrieval:** each sub-query runs **dense** (meaning) search in Supabase pgvector and **BM25** (keyword) search, in parallel.
 3. **Two-stage Reciprocal Rank Fusion:** results are merged per sub-query, then across sub-queries, using one shared chunk ID.
-4. **Reranking:** an LLM scores the ~15 best fused chunks for how well each answers the question; the best 7 are kept, at most 2 per paper.
+4. **Reranking:** an LLM scores the ~20 best fused chunks for how well each answers the question; the best 7 are kept, at most 2 per paper.
 5. **Grounded answer:** the LLM answers only from the retrieved chunks and cites each paper.
 
 ## Tech stack
@@ -108,7 +108,7 @@ Requires **Python 3.10+**.
 
 - **One shared chunk ID** (`PMC1234567::c12`) across pgvector and BM25, so RRF can recognise when both retrievers found the same chunk.
 - **RRF instead of score blending:** BM25 scores and cosine similarities are on different scales; RRF uses only ranks.
-- **LLM reranking (on by default):** RRF only merges rankings, so it can't tell a results paragraph from a methods section. The ~15 best fused chunks go to the LLM in one call, which scores each 0–10 for how well it answers the question; chunks below 2 are dropped. Each request can send `"rerank": false` to compare with plain RRF, and if the reranker fails the response falls back to RRF order with a warning. Cost is about $0.001 per question.
+- **LLM reranking (on by default):** RRF only merges rankings, so it can't tell a results paragraph from a methods section. The ~20 best fused chunks go to the LLM in one call, which scores each 0–10 for how well it answers the question; chunks below 2 are dropped. Each request can send `"rerank": false` to compare with plain RRF, and if the reranker fails the response falls back to RRF order with a warning. Cost is about $0.001 per question.
 - **At most 2 chunks per paper** in the final 7, so one long review can't fill every citation slot.
 - **Two-stage fusion:** dense + BM25 per sub-query (top 3), then across sub-queries (top 7), so no single sub-query dominates.
 - **Parallel retrieval:** LangChain `RunnableParallel` runs both retrievers at once, and `.batch()` runs all sub-queries at once (5 queries × 2 retrievers = 10 searches concurrently).

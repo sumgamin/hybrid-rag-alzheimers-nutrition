@@ -55,7 +55,7 @@ class Settings(BaseSettings):
 
     # Reranking and source diversity
     rerank: bool = Field(True, alias="RERANK")                      # default; each request can override
-    rerank_candidates: int = Field(15, alias="RERANK_CANDIDATES", ge=1)
+    rerank_candidates: int = Field(20, alias="RERANK_CANDIDATES", ge=1)
     rerank_min_score: int = Field(2, alias="RERANK_MIN_SCORE", ge=0, le=10)  # drop chunks scored below this
     max_per_paper: int = Field(2, alias="MAX_PER_PAPER", ge=0)      # 0 = no limit
 
