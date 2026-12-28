@@ -23,26 +23,32 @@ def setup_logging(log_dir: str | Path | None = None) -> None:
     """Log to the terminal and to logs/app.log (rotates at 2 MB, keeps 3 old files).
 
     The file lets errors be read later without copying them from the terminal.
+    If the folder can't be written (e.g. a mounted folder with other permissions),
+    logging continues in the terminal only instead of stopping the app.
     """
     log_dir = Path(log_dir or os.environ.get("LOG_DIR", "logs"))  # Docker sets LOG_DIR=/app/logs
-    log_dir.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-    file_handler = RotatingFileHandler(log_dir / "app.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
-    file_handler.setFormatter(fmt)
-    console = logging.StreamHandler()
-    console.setFormatter(fmt)
     root = logging.getLogger()
     root.setLevel(logging.INFO)
-    if not any(isinstance(h, RotatingFileHandler) for h in root.handlers):
-        root.addHandler(file_handler)
+    if not any(getattr(h, "_rag_handler", False) for h in root.handlers):
+        console = logging.StreamHandler()
+        console.setFormatter(fmt)
+        console._rag_handler = True
         root.addHandler(console)
-    # uvicorn's own errors (tracebacks) go to the file too
-    for name in ("uvicorn.error",):
-        logging.getLogger(name).addHandler(file_handler)
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            file_handler = RotatingFileHandler(log_dir / "app.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+        except OSError as exc:
+            logging.getLogger("rag").warning("Can't write logs to %s (%s); logging to the terminal only.", log_dir, exc)
+        else:
+            file_handler.setFormatter(fmt)
+            file_handler._rag_handler = True
+            root.addHandler(file_handler)
+            # uvicorn's own errors (tracebacks) go to the file too
+            logging.getLogger("uvicorn.error").addHandler(file_handler)
     # Quiet per-request noise from HTTP libraries
     for name in ("httpx", "httpx2", "httpcore", "openai", "hpack"):
         logging.getLogger(name).setLevel(logging.WARNING)
-
 
 setup_logging()
 

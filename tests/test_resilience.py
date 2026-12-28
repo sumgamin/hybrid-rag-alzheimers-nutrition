@@ -1,5 +1,6 @@
 """Retries, graceful degradation, batched embeddings and file logging."""
 import logging
+from logging.handlers import RotatingFileHandler
 
 import httpx
 import pytest
@@ -100,17 +101,13 @@ def test_queries_embedded_in_one_batched_call():
     assert sorted(rpc.vectors) == sorted([[15.0], [5.0], [5.0]])
 
 
-def test_log_file_is_written(tmp_path):
+def _reset_logging(fn):
     root = logging.getLogger()
     before = list(root.handlers)
+    for h in [h for h in root.handlers if getattr(h, "_rag_handler", False)]:
+        root.removeHandler(h)
     try:
-        for h in [h for h in root.handlers if h.__class__.__name__ == "RotatingFileHandler"]:
-            root.removeHandler(h)
-        setup_logging(tmp_path / "logs")
-        logging.getLogger("rag").warning("dense search failed for 'x'")
-        for h in root.handlers:
-            h.flush()
-        assert "dense search failed" in (tmp_path / "logs" / "app.log").read_text()
+        fn()
     finally:
         for h in list(root.handlers):
             if h not in before:
@@ -118,3 +115,24 @@ def test_log_file_is_written(tmp_path):
         for h in before:
             if h not in root.handlers:
                 root.addHandler(h)
+
+
+def test_log_file_is_written(tmp_path):
+    def run():
+        setup_logging(tmp_path / "logs")
+        logging.getLogger("rag").warning("dense search failed for 'x'")
+        for h in logging.getLogger().handlers:
+            h.flush()
+        assert "dense search failed" in (tmp_path / "logs" / "app.log").read_text()
+    _reset_logging(run)
+
+
+def test_unwritable_log_folder_does_not_stop_the_app(tmp_path):
+    blocker = tmp_path / "not_a_folder"
+    blocker.write_text("a file where the log folder should be")
+
+    def run():
+        setup_logging(blocker / "logs")  # can't create a folder inside a file
+        handlers = [h for h in logging.getLogger().handlers if getattr(h, "_rag_handler", False)]
+        assert len(handlers) == 1 and not isinstance(handlers[0], RotatingFileHandler)  # terminal only
+    _reset_logging(run)
