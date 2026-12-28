@@ -13,7 +13,7 @@ flowchart LR
     Q[User question] --> D[LLM: split into sub-queries]
     D --> P{{For each sub-query, in parallel}}
     P --> V[Dense search<br/>Supabase pgvector]
-    P --> B[BM25 keyword search<br/>in-app]
+    P --> B[BM25 keyword search<br/>Supabase Postgres]
     V --> F1[RRF: fuse per sub-query]
     B --> F1
     F1 --> F2[RRF: fuse across sub-queries]
@@ -23,7 +23,7 @@ flowchart LR
 ```
 
 1. **Query decomposition:** an LLM rewrites the question into several focused sub-queries (the original question is searched too).
-2. **Hybrid retrieval:** each sub-query runs **dense** (meaning) search in Supabase pgvector and **BM25** (keyword) search, in parallel.
+2. **Hybrid retrieval:** each sub-query runs **dense** (meaning) search in Supabase pgvector and **BM25** (keyword) search in Postgres, in parallel.
 3. **Two-stage Reciprocal Rank Fusion:** results are merged per sub-query, then across sub-queries, using one shared chunk ID.
 4. **Reranking:** an LLM scores the ~20 best fused chunks for how well each answers the question; the best 7 are kept, at most 2 per paper.
 5. **Grounded answer:** the LLM answers only from the retrieved chunks and cites each paper.
@@ -36,7 +36,7 @@ flowchart LR
 | Chunking | LangChain recursive splitter, 400 tokens / 60 overlap (tiktoken), split within paper sections |
 | Embeddings | OpenAI `text-embedding-3-small` (1536 dims; configurable) |
 | Vector store | Supabase Postgres + pgvector (HNSW index) |
-| Keyword search | BM25 (`rank_bm25`), in memory |
+| Keyword search | BM25 in Postgres (full-text index + SQL function) |
 | LLM | OpenAI chat model (configurable) |
 | Orchestration | LangChain (LCEL) |
 | API | FastAPI (`/v1/ask`, `/v1/retrieve`, `/health`) |
@@ -47,7 +47,7 @@ flowchart LR
 ```
 app/              # FastAPI app + retrieval pipeline
   config.py       # all settings, read from .env
-  retrievers.py   # dense (pgvector) + BM25 (in memory) retrievers
+  retrievers.py   # dense (pgvector) + BM25 keyword (Postgres) retrievers
   fusion.py       # Reciprocal Rank Fusion
   pipeline.py     # decompose -> parallel hybrid retrieval -> 2-stage RRF -> rerank -> cited answer
   rerank.py       # LLM reranker (structured 0-10 scores)
@@ -67,7 +67,7 @@ tests/            # unit tests (no API keys needed)
 
 Requires **Python 3.10+**.
 
-1. **Supabase:** create a free project, then run [`sql/001_setup_1536.sql`](sql/001_setup_1536.sql) in the SQL Editor.
+1. **Supabase:** create a free project, then run [`sql/001_setup_1536.sql`](sql/001_setup_1536.sql) and [`sql/002_keyword_search.sql`](sql/002_keyword_search.sql) in the SQL Editor (in that order).
 2. **Environment:** copy `.env.example` to `.env` and fill in your OpenAI key, Supabase URL and secret key, and contact email for NCBI.
 3. **Install and test:**
    ```bash
@@ -87,7 +87,7 @@ Requires **Python 3.10+**.
    ```bash
    uvicorn app.main:app --reload
    ```
-   Startup loads all chunks from Supabase into the BM25 index. Open **http://localhost:8000/docs** to try it in the browser, or:
+   Startup checks that Supabase has chunks and that keyword search is set up. Open **http://localhost:8000/docs** to try it in the browser, or:
    ```bash
    curl -s localhost:8000/v1/ask -H 'Content-Type: application/json' \
      -d '{"question": "Does the Mediterranean diet slow cognitive decline?"}'
@@ -114,7 +114,7 @@ Requires **Python 3.10+**.
 - **Parallel retrieval:** LangChain `RunnableParallel` runs both retrievers at once, and `.batch()` runs all sub-queries at once (5 queries × 2 retrievers = 10 searches concurrently).
 - **Original question always searched**, plus LLM sub-queries from **structured output** (no fragile JSON parsing; falls back to the question alone if the LLM step fails).
 - **Resilient retrieval:** all sub-queries are embedded in **one** OpenAI call; network errors get one retry with a short backoff; if a single search still fails, the answer is built from the other searches and the response carries a `warnings` field (the request only fails if every search fails). Supabase uses an **HTTP/1.1 connection pool**, since parallel threads sharing supabase-py's default HTTP/2 connection caused intermittent `ReadError`s.
-- **BM25 in memory** (`rank_bm25`): free and fast at a few thousand chunks, behind a small `Retriever` interface so it can move to Elasticsearch/OpenSearch at scale.
+- **BM25 inside Postgres** ([`sql/002_keyword_search.sql`](sql/002_keyword_search.sql)): a full-text index plus a SQL function with the standard BM25 formula, so the API keeps nothing in memory and new papers are searchable as soon as they're saved. Word statistics (how many chunks contain each word) are stored in a small table that ingestion refreshes. To stay fast at scale, informative words pick ~100 candidates with Postgres's built-in ranking, then those get the exact BM25 score. Checked against a Python BM25 on 100 random queries (identical top 5 and scores); on 50,000 synthetic chunks a typical search takes ~100 ms.
 - **Grounded answers:** the LLM may only use the numbered excerpts, must cite them, says so when the papers don't cover a question, and every response carries a "not medical advice" notice.
 
 ## Roadmap
@@ -124,6 +124,8 @@ Requires **Python 3.10+**.
 - [x] Hybrid retrieval pipeline + FastAPI
 - [x] Resilient retrieval (retries, graceful degradation) and file logging
 - [x] LLM reranking + per-paper limit
+- [x] Keyword search moved into Postgres (ready for a larger library)
 - [ ] Docker
 - [ ] Deploy to AWS
+- [ ] Larger library (1,000+ papers) with automatic updates every few days
 - [ ] Phase 2: embedding dimensionality reduction (1536 → 512 / 256), with an evaluation of retrieval quality vs. storage and latency

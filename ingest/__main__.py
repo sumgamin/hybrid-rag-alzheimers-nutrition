@@ -107,7 +107,7 @@ def cmd_upload(settings) -> None:
 
     client = make_supabase(settings.supabase_url, settings.supabase_service_key)
     n = upload_chunks(client, load_chunks())
-    print(f"Uploaded {n} chunks to Supabase table `chunks`.")
+    print(f"Uploaded {n} chunks to Supabase table `chunks` and refreshed keyword-search stats.")
 
 
 def cmd_embed(settings) -> None:

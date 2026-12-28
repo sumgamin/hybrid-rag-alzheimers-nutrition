@@ -39,6 +39,7 @@ def upload_chunks(client, chunks: list[Chunk]) -> int:
     """Insert or update chunk text + metadata. Safe to re-run."""
     for batch in _batches([c.to_row() for c in chunks], UPSERT_BATCH):
         client.table("chunks").upsert(batch).execute()
+    refresh_keyword_stats(client)
     return len(chunks)
 
 
@@ -46,6 +47,15 @@ def clear_supabase(client) -> None:
     """Delete every chunk. Embedding rows go too (ON DELETE CASCADE)."""
     # Supabase requires a filter on delete; this one matches every row.
     client.table("chunks").delete().neq("id", "").execute()
+    refresh_keyword_stats(client)
+
+
+def refresh_keyword_stats(client) -> None:
+    """Rebuild BM25 word statistics after chunks change (sql/002_keyword_search.sql).
+
+    New chunks are searchable immediately; this keeps the word weights accurate.
+    """
+    client.rpc("refresh_keyword_stats").execute()
 
 
 def existing_embedding_ids(client, table: str) -> set[str]:

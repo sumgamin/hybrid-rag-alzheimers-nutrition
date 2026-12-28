@@ -64,9 +64,9 @@ def _default_factory() -> RAGPipeline:
 def create_app(pipeline_factory: Callable[[], RAGPipeline] = _default_factory) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # Built once at startup: connects to Supabase and loads the BM25 index.
+        # Built once at startup: connects to Supabase and checks both searches are set up.
         app.state.pipeline = pipeline_factory()
-        log.info("Pipeline ready: %d chunks indexed", app.state.pipeline.chunks_indexed)
+        log.info("Pipeline ready: %d chunks in Supabase", app.state.pipeline.chunks_indexed)
         yield
 
     app = FastAPI(

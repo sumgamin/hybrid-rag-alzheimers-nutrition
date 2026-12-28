@@ -2,7 +2,7 @@
 
 question
   -> LLM splits it into sub-queries (+ the original question)
-  -> for every query, in parallel: dense search + BM25 search, in parallel
+  -> for every query, in parallel: dense search + BM25 keyword search (both in Supabase)
   -> RRF per query, then RRF across queries
   -> rerank on:  ~20 candidates -> LLM scores each 0-10 -> best first
      rerank off: RRF order (top 3 per query)
@@ -62,7 +62,7 @@ class RAGPipeline:
     def __init__(
         self,
         dense: Retriever,
-        bm25: Retriever,
+        keyword: Retriever,
         decomposer: Runnable,      # {"question", "n"} -> SubQueries
         answerer: Runnable,        # {"question", "context"} -> str
         num_subqueries: int = 4,
@@ -86,14 +86,26 @@ class RAGPipeline:
         self.per_query_top = per_query_top
         self.final_top = final_top
         self.rrf_k = rrf_k
-        self.chunks_indexed = len(getattr(bm25, "hits", []))
         self.info: dict = {}  # model names etc., shown by /health
         self.dense = dense
         # Both retrievers run at the same time for each query (RunnableParallel);
         # .batch() then runs all queries at the same time (thread pool).
         self.per_query = RunnableParallel(
-            {dense.name: RunnableLambda(self._safe(dense)), bm25.name: RunnableLambda(self._safe(bm25))}
+            {dense.name: RunnableLambda(self._safe(dense)), keyword.name: RunnableLambda(self._safe(keyword))}
         )
+        self.keyword = keyword
+
+    @property
+    def chunks_indexed(self) -> int:
+        """Chunks in the library right now (grows as new papers are ingested)."""
+        count = getattr(self.keyword, "count", None)
+        if count:
+            try:
+                return count()
+            except Exception as exc:
+                log.warning("Chunk count failed: %s", type(exc).__name__)
+                return -1
+        return len(getattr(self.keyword, "hits", []))
 
     @staticmethod
     def _safe(retriever: Retriever):

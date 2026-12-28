@@ -1,5 +1,7 @@
 from app.fusion import rrf
-from app.retrievers import BM25Retriever, DenseRetriever, Hit, load_all_chunks, tokenize
+import pytest
+
+from app.retrievers import DenseRetriever, Hit, KeywordRetriever
 
 
 def H(i, text="", title="T"):
@@ -24,28 +26,7 @@ def test_rrf_keeps_distinct_chunks_from_same_page():
     assert len(fused) == 2
 
 
-# ---------------- BM25 ----------------
-def test_tokenize_drops_stopwords_and_punctuation():
-    assert tokenize("The effect of Omega-3 on Alzheimer's!") == ["effect", "omega", "alzheimer"]
-
-
-def test_bm25_ranks_keyword_matches():
-    hits = [H(1, "vitamin d deficiency and dementia risk"), H(2, "mediterranean diet slows cognitive decline"),
-            H(3, "exercise and sleep in older adults")]
-    r = BM25Retriever(hits, k=2)
-    out = r.search("Mediterranean diet and cognition")
-    assert out[0].id == "PMC1::c2" and out[0].score > 0
-    assert all(h.id != "PMC1::c3" for h in out)  # no matching terms -> not returned
-    assert r.search("the and of") == []          # only stopwords
-
-
-def test_bm25_requires_chunks():
-    import pytest
-    with pytest.raises(ValueError, match="Run ingestion"):
-        BM25Retriever([], k=5)
-
-
-# ---------------- Dense + loading ----------------
+# ---------------- Dense + keyword (Supabase) ----------------
 class FakeQuery:
     def __init__(self, data):
         self.data = data
@@ -55,27 +36,29 @@ class FakeQuery:
 
 
 class FakeClient:
-    def __init__(self, rows=None, n_chunks=0):
-        self.rows, self.n = rows or [], n_chunks
+    def __init__(self, rows=None, n_chunks=0, rpc_error=None):
+        self.rows, self.n, self.rpc_error = rows or [], n_chunks, rpc_error
         self.rpc_calls = []
 
     def rpc(self, fn, params):
         self.rpc_calls.append((fn, params))
+        if self.rpc_error:
+            raise self.rpc_error
         return FakeQuery(self.rows)
 
     def table(self, name):
         client = self
 
         class Q:
-            def select(self, *_):
+            def select(self, *_, count=None):
                 return self
 
-            def order(self, *_):
+            def limit(self, _):
                 return self
 
-            def range(self, a, b):
-                return FakeQuery([{"id": f"PMC1::c{i}", "paper_id": "PMC1", "title": "T", "content": "x",
-                                   "metadata": {}} for i in range(a, min(b + 1, client.n))])
+            def execute(self):
+                self.count = client.n
+                return self
         return Q()
 
 
@@ -92,6 +75,17 @@ def test_dense_calls_match_function_with_vector():
     assert out[0].id == "PMC1::c0" and out[0].score == 0.83
 
 
-def test_load_all_chunks_pages_through_table():
-    hits = load_all_chunks(FakeClient(n_chunks=2500), page_size=1000)
-    assert len(hits) == 2500 and len({h.id for h in hits}) == 2500
+def test_keyword_calls_postgres_bm25_function():
+    client = FakeClient(rows=[{"id": "PMC2::c3", "paper_id": "PMC2", "title": "T", "content": "folate",
+                               "metadata": {}, "score": 7.25}])
+    out = KeywordRetriever(client, k=5).search("folate and dementia")
+    assert client.rpc_calls == [("keyword_search_chunks", {"query_text": "folate and dementia", "match_count": 5})]
+    assert out[0].id == "PMC2::c3" and out[0].score == 7.25
+
+
+def test_keyword_check_reports_missing_setup():
+    with pytest.raises(RuntimeError, match="Run ingestion"):
+        KeywordRetriever(FakeClient(n_chunks=0), k=5).check()
+    with pytest.raises(RuntimeError, match="sql/002_keyword_search.sql"):
+        KeywordRetriever(FakeClient(n_chunks=10, rpc_error=ValueError("PGRST202 function not found")), k=5).check()
+    assert KeywordRetriever(FakeClient(n_chunks=2908), k=5).check() == 2908

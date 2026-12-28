@@ -2,8 +2,9 @@
 
 - DenseRetriever: meaning-based search. Embeds the query with OpenAI and
   asks Supabase (pgvector) for the closest chunks.
-- BM25Retriever: keyword search. Loads all chunk texts from Supabase once at
-  startup and scores them in memory with BM25.
+- KeywordRetriever: keyword search with BM25, run inside Postgres
+  (sql/002_keyword_search.sql). Nothing is loaded into the API's memory, and
+  newly ingested chunks are searchable right away.
 
 Both return Hit objects keyed by the same chunk ID (e.g. "PMC1234567::c12"),
 so fusion can tell when they found the same chunk.
@@ -11,13 +12,11 @@ so fusion can tell when they found the same chunk.
 from __future__ import annotations
 
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol, TypeVar
 
 import httpx
-from rank_bm25 import BM25Okapi
 
 log = logging.getLogger("rag")
 T = TypeVar("T")
@@ -101,60 +100,40 @@ class DenseRetriever:
 
 
 # --------------------------------------------------------------------------
-# Keyword retrieval (BM25, in memory)
+# Keyword retrieval (BM25 inside Postgres)
 # --------------------------------------------------------------------------
-STOPWORDS = set(
-    """a an and are as at be been but by can could did do does for from had has have how
-    i if in into is it its may might more most of on or other our over should so such than
-    that the their them then there these they this those through to was were what when where
-    which while who why will with within would you your about after also among between both
-    each during however per vs""".split()
-)
+KEYWORD_FUNCTION = "keyword_search_chunks"
+MIGRATION_HINT = "Run sql/002_keyword_search.sql in the Supabase SQL editor."
 
 
-def tokenize(text: str) -> list[str]:
-    """Lowercase words and numbers, without common stopwords."""
-    return [t for t in re.findall(r"[a-z0-9]+", text.lower()) if t not in STOPWORDS and len(t) > 1]
-
-
-class BM25Retriever:
+class KeywordRetriever:
     name = "bm25"
 
-    def __init__(self, hits: list[Hit], k: int):
-        if not hits:
-            raise ValueError("BM25 index is empty: no chunks found. Run ingestion first.")
-        self.hits = hits
+    def __init__(self, client, k: int):
+        self.client = client
         self.k = k
-        # Index the title too, so paper-level terms help each chunk.
-        self.index = BM25Okapi([tokenize(f"{h.title} {h.content}") for h in hits])
 
     def search(self, query: str) -> list[Hit]:
-        terms = tokenize(query)
-        if not terms:
-            return []
-        scores = self.index.get_scores(terms)
-        best = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[: self.k]
+        rows = with_retry(
+            lambda: self.client.rpc(KEYWORD_FUNCTION, {"query_text": query, "match_count": self.k}).execute().data
+        ) or []
         return [
-            Hit(**{**self.hits[i].__dict__, "score": float(scores[i])})
-            for i in best
-            if scores[i] > 0
+            Hit(r["id"], r["paper_id"], r.get("title") or "", r["content"], r.get("metadata") or {}, r["score"])
+            for r in rows
         ]
 
+    def count(self) -> int:
+        """Number of chunks in the library (live)."""
+        res = with_retry(lambda: self.client.table("chunks").select("id", count="exact").limit(1).execute())
+        return res.count or 0
 
-def load_all_chunks(client, page_size: int = 1000) -> list[Hit]:
-    """Read every chunk from Supabase (paged), for the BM25 index."""
-    hits: list[Hit] = []
-    start = 0
-    while True:
-        rows = (
-            client.table("chunks")
-            .select("id, paper_id, title, content, metadata")
-            .order("id")
-            .range(start, start + page_size - 1)
-            .execute()
-            .data
-        )
-        hits.extend(Hit(r["id"], r["paper_id"], r.get("title") or "", r["content"], r.get("metadata") or {}) for r in rows)
-        if len(rows) < page_size:
-            return hits
-        start += page_size
+    def check(self) -> int:
+        """Fail fast at startup with a clear message if setup is missing."""
+        n = self.count()
+        if n == 0:
+            raise RuntimeError("No chunks in Supabase. Run ingestion first (python -m ingest all).")
+        try:
+            self.search("diet")
+        except Exception as exc:  # function missing, or stats not built yet
+            raise RuntimeError(f"Keyword search isn't set up in Supabase ({exc}). {MIGRATION_HINT}") from exc
+        return n

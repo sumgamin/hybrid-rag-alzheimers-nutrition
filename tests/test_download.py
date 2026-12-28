@@ -66,10 +66,14 @@ def test_download_saves_full_text_and_reset_clears(tmp_path, monkeypatch, capsys
             assert name == "chunks"
             return type("T", (), {"delete": lambda self: FakeDelete()})()
 
+        def rpc(self, fn, params=None):
+            deleted.append(fn)
+            return FakeDelete()
+
     monkeypatch.setattr(store, "make_supabase", lambda *a: FakeClient())
     cli.cmd_reset(_settings(), yes=True)
     assert not (tmp_path / "data").exists()
-    assert deleted == [("id", "")]
+    assert deleted == [("id", ""), "refresh_keyword_stats"]  # keyword stats reset too
 
 
 def test_supabase_url_is_normalised():

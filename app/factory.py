@@ -10,7 +10,7 @@ from .config import Settings
 from .pipeline import RAGPipeline, SubQueries
 from .prompts import ANSWER_PROMPT, DECOMPOSE_PROMPT
 from .rerank import RERANK_PROMPT, LLMReranker, RerankScores
-from .retrievers import BM25Retriever, DenseRetriever, load_all_chunks
+from .retrievers import DenseRetriever, KeywordRetriever
 
 
 def make_http_client() -> httpx.Client:
@@ -44,11 +44,12 @@ def build_pipeline(settings: Settings) -> RAGPipeline:
     llm = ChatOpenAI(model=settings.llm_model, api_key=settings.openai_api_key)
 
     dense = DenseRetriever(client, embedder, settings.match_function, settings.dense_k)
-    bm25 = BM25Retriever(load_all_chunks(client), settings.bm25_k)
+    keyword = KeywordRetriever(client, settings.bm25_k)
+    keyword.check()
 
     pipeline = RAGPipeline(
         dense=dense,
-        bm25=bm25,
+        keyword=keyword,
         decomposer=DECOMPOSE_PROMPT | llm.with_structured_output(SubQueries),
         answerer=ANSWER_PROMPT | llm | StrOutputParser(),
         num_subqueries=settings.num_subqueries,

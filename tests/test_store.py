@@ -37,9 +37,14 @@ class FakeTable:
 class FakeSupabase:
     def __init__(self):
         self.tables = {}
+        self.rpcs = []
 
     def table(self, name):
         return self.tables.setdefault(name, FakeTable())
+
+    def rpc(self, fn, params=None):
+        self.rpcs.append(fn)
+        return type("R", (), {"execute": lambda self: self})()
 
 
 class FakeEmbedder:
@@ -59,6 +64,7 @@ def test_upload_batches():
     db = FakeSupabase()
     assert upload_chunks(db, _chunks(250)) == 250
     assert db.table("chunks").calls == [100, 100, 50]
+    assert db.rpcs == ["refresh_keyword_stats"]  # BM25 word stats rebuilt once, after all batches
 
 
 def test_embed_skips_existing_vectors():

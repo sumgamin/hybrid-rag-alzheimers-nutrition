@@ -1,6 +1,5 @@
 import app.factory as factory
 from app.config import Settings
-from app.retrievers import Hit
 
 
 def test_build_pipeline_wiring(monkeypatch):
@@ -11,8 +10,23 @@ def test_build_pipeline_wiring(monkeypatch):
         return object()
 
     monkeypatch.setattr(factory, "create_client", fake_create_client)
-    monkeypatch.setattr(factory, "load_all_chunks",
-                        lambda client: [Hit("PMC1::c0", "PMC1", "T", "diet and dementia", {})])
+    class FakeKeyword:
+        name = "bm25"
+
+        def __init__(self, client, k):
+            self.k = k
+
+        def check(self):
+            seen["checked"] = True
+            return 1
+
+        def count(self):
+            return 1
+
+        def search(self, q):
+            return []
+
+    monkeypatch.setattr(factory, "KeywordRetriever", FakeKeyword)
     s = Settings(_env_file=None, OPENAI_API_KEY="sk-test", SUPABASE_URL="https://abc.supabase.co/rest/v1/",
                  SUPABASE_SERVICE_KEY="k", EMBED_DIM=512)
     p = factory.build_pipeline(s)
@@ -22,3 +36,4 @@ def test_build_pipeline_wiring(monkeypatch):
     assert p.reranker is not None and p.max_per_paper == 2
     assert p.per_query.steps__.keys() == {"dense", "bm25"}
     assert seen["http2"] is False  # HTTP/1.1 pool: avoids the shared HTTP/2 ReadError
+    assert seen["checked"] is True  # startup verifies keyword search is set up
