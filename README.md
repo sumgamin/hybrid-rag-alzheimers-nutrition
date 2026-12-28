@@ -59,6 +59,7 @@ ingest/           # PMC papers -> chunks -> embeddings -> Supabase
   jats.py         # parse PMC XML into clean sections (drops tables, refs, funding...)
   chunking.py     # 400-token chunks within sections, shared chunk IDs
   store.py        # OpenAI embeddings + Supabase upserts
+scripts/          # test_questions.py: ask the running API a set of test questions
 sql/              # Supabase setup scripts
 tests/            # unit tests (no API keys needed)
 ```
