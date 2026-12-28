@@ -1,0 +1,23 @@
+# Keep secrets, data and local files out of the image
+.env
+.env.*
+!.env.example
+data/
+logs/
+.venv/
+venv/
+.git/
+.github/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.vscode/
+.idea/
+.DS_Store
+# Not needed to run the API
+tests/
+ingest/
+scripts/
+sql/
+*.md

@@ -6,25 +6,26 @@ Docs:          http://localhost:8000/docs
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from .config import get_settings
 from .pipeline import DISCLAIMER, RAGPipeline
 
-def setup_logging(log_dir: str | Path = "logs") -> None:
+def setup_logging(log_dir: str | Path | None = None) -> None:
     """Log to the terminal and to logs/app.log (rotates at 2 MB, keeps 3 old files).
 
     The file lets errors be read later without copying them from the terminal.
     """
-    log_dir = Path(log_dir)
-    log_dir.mkdir(exist_ok=True)
+    log_dir = Path(log_dir or os.environ.get("LOG_DIR", "logs"))  # Docker sets LOG_DIR=/app/logs
+    log_dir.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     file_handler = RotatingFileHandler(log_dir / "app.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     file_handler.setFormatter(fmt)
@@ -82,6 +83,10 @@ def create_app(pipeline_factory: Callable[[], RAGPipeline] = _default_factory) -
         # Don't leak details (or keys); the server log has the full error.
         log.exception("Request failed")
         return JSONResponse(status_code=502, content={"detail": f"Upstream error: {type(exc).__name__}"})
+
+    @app.get("/", include_in_schema=False)
+    def home():
+        return RedirectResponse("/docs")
 
     @app.get("/health")
     def health():

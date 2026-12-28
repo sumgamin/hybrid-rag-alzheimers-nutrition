@@ -40,7 +40,7 @@ flowchart LR
 | LLM | OpenAI chat model (configurable) |
 | Orchestration | LangChain (LCEL) |
 | API | FastAPI (`/v1/ask`, `/v1/retrieve`, `/health`) |
-| Packaging / deploy | Docker *(planned)*, AWS *(planned)* |
+| Packaging / deploy | Docker (`python:3.13-slim`, pinned `requirements.lock`), AWS *(planned)* |
 
 ## Project structure
 
@@ -62,6 +62,9 @@ ingest/           # PMC papers -> chunks -> embeddings -> Supabase
 scripts/          # test_questions.py: ask the running API a set of test questions
 sql/              # Supabase setup scripts
 tests/            # unit tests (no API keys needed)
+Dockerfile        # API image (app/ only; keys passed in at run time)
+docker-compose.yml
+requirements.txt  # API packages (ranges);  requirements.lock: exact versions for Docker
 ```
 
 ## Setup
@@ -97,6 +100,19 @@ Requires **Python 3.10+**.
 
    Logs go to the terminal and to `logs/app.log` (git-ignored, rotates at 2 MB). Each `/v1/ask` writes one summary line (sub-queries, sources, failed searches, timings), and any error writes its full traceback there.
 
+   To check answers on a set of 12 test questions: `python scripts/test_questions.py` (add `--no-rerank` to compare).
+
+### Run with Docker
+
+```bash
+docker compose up --build        # builds the image and starts the API on http://localhost:8000
+```
+- The image holds only the API code (`app/`) and the packages in `requirements.lock` (exact versions tested locally). Ingestion, tests, data and `.env` stay out (see `.dockerignore`).
+- Keys are read from `.env` when the container starts (`env_file`), never copied into the image. On AWS they come from Parameter Store instead.
+- Logs: `docker compose logs -f`, and `./logs/app.log` (mounted into the container).
+- Runs as a non-root user, with a health check on `/health`. If Supabase can't be reached at start-up, the container exits with a clear error instead of serving broken answers.
+- Without compose: `docker build -t hybrid-rag-api .` then `docker run --rm -p 8000:8000 --env-file .env hybrid-rag-api`.
+
 ### Ingestion details
 
 - **Search:** open-access papers from 2018 or later with **both topics in the title**: Alzheimer's, dementia or cognitive decline/impairment/function, and a diet term (diet, nutrition, nutrients, food, vitamins, supplements, intake, Mediterranean, omega-3, polyphenols, fasting, ketogenic…). PMC lists the newest papers first, so papers are picked **evenly across the whole result list** to cover the full date range. Records without full text are skipped, and a summary of years and sample titles is printed for a quick check.
@@ -126,7 +142,7 @@ Requires **Python 3.10+**.
 - [x] Resilient retrieval (retries, graceful degradation) and file logging
 - [x] LLM reranking + per-paper limit
 - [x] Keyword search moved into Postgres (ready for a larger library)
-- [ ] Docker
+- [x] Docker
 - [ ] Deploy to AWS
 - [ ] Larger library (1,000+ papers) with automatic updates every few days
 - [ ] Phase 2: embedding dimensionality reduction (1536 → 512 / 256), with an evaluation of retrieval quality vs. storage and latency
